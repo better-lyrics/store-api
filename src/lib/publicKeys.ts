@@ -75,3 +75,34 @@ export function generateDisplayName(keyId: string): string {
 
   return `${ADJECTIVES[adjIndex]}${NOUNS[nounIndex]}${ACTIONS[actionIndex]}`;
 }
+
+// A public_keys row for an identity first seen through identity v2. Its key is checked through
+// device certificates, so there is no P-256 key to store. This value never verifies a v1
+// signature, and a v1 request with the matching P-256 key can claim the row (claimV2Identity).
+export const V2_ONLY_PUBLIC_KEY = '{"v2Only":true}';
+
+export function isV2OnlyRecord(record: PublicKeyRecord): boolean {
+  return record.public_key === V2_ONLY_PUBLIC_KEY;
+}
+
+export function ensureV2Identity(db: D1Database, keyId: string): D1PreparedStatement {
+  const normalizedKeyId = keyId.toLowerCase();
+  return db
+    .prepare(
+      "INSERT OR IGNORE INTO public_keys (key_id, public_key, display_name) VALUES (?, ?, ?)"
+    )
+    .bind(normalizedKeyId, V2_ONLY_PUBLIC_KEY, generateDisplayName(normalizedKeyId));
+}
+
+export async function claimV2Identity(
+  db: D1Database,
+  record: PublicKeyRecord,
+  publicKeyJwk: JsonWebKey
+): Promise<PublicKeyRecord> {
+  const publicKeyJson = JSON.stringify(publicKeyJwk);
+  await db
+    .prepare("UPDATE public_keys SET public_key = ? WHERE key_id = ? AND public_key = ?")
+    .bind(publicKeyJson, record.key_id, V2_ONLY_PUBLIC_KEY)
+    .run();
+  return { ...record, public_key: publicKeyJson };
+}
