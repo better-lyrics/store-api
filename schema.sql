@@ -54,3 +54,34 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 );
 
 CREATE INDEX IF NOT EXISTS idx_rate_limits_expires_at ON rate_limits(expires_at);
+
+-- Identity v2 (see unison docs/identity-v2.md). The last valid device certificate per device key,
+-- so clients only send it on their first request and after each renewal.
+CREATE TABLE IF NOT EXISTS identity_certificates (
+  device_key_id TEXT PRIMARY KEY,
+  key_id TEXT NOT NULL,
+  certificate TEXT NOT NULL,
+  issued_at INTEGER NOT NULL,
+  not_after INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_identity_certificates_key ON identity_certificates(key_id);
+
+-- Nonces of v2 signed requests, per identity, kept until the request's timestamp window closes.
+CREATE TABLE IF NOT EXISTS identity_nonces (
+  key_id TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (key_id, nonce)
+);
+
+CREATE INDEX IF NOT EXISTS idx_identity_nonces_expires_at ON identity_nonces(expires_at);
+
+-- The last revocation list fetched from Unison (one row), used when Unison is unreachable.
+CREATE TABLE IF NOT EXISTS identity_revocations (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  revoked TEXT NOT NULL,
+  p256_distrust_at INTEGER,
+  fetched_at INTEGER NOT NULL
+);

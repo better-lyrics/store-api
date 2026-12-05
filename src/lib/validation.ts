@@ -4,7 +4,11 @@ import type {
   SignedInstallBody,
   SignedInstallPayload,
   UserRatingsBody,
+  SignedInstallBodyV2,
+  SignedRatingBodyV2,
+  UserRatingsBodyV2,
 } from "./types";
+import { isIdentityKeyId } from "./identityV2";
 
 const THEME_ID_REGEX = /^[a-zA-Z0-9-]+$/;
 const KEY_ID_REGEX = /^[0-9a-f]{64}$/i;
@@ -116,4 +120,58 @@ export function isValidUserRatingsBody(body: unknown): body is UserRatingsBody {
     typeof p.timestamp === "number" &&
     isValidNonce(p.nonce)
   );
+}
+
+// Identity v2 bodies (payload.v === 2). Signatures and certificates are checked by identityV2.ts;
+// these only check shape, so a malformed body gets INVALID_REQUEST like a malformed v1 body.
+function isValidV2Envelope(body: unknown): body is { payload: Record<string, unknown> } {
+  if (!body || typeof body !== "object") return false;
+
+  const b = body as Record<string, unknown>;
+  if (!b.payload || typeof b.payload !== "object") return false;
+  const p = b.payload as Record<string, unknown>;
+
+  if (
+    p.v !== 2 ||
+    typeof p.aud !== "string" ||
+    typeof p.route !== "string" ||
+    !isIdentityKeyId(p.keyId) ||
+    !isIdentityKeyId(p.deviceKeyId) ||
+    typeof p.timestamp !== "number" ||
+    !isValidNonce(p.nonce)
+  ) {
+    return false;
+  }
+  if (typeof b.ecSignature !== "string" || b.ecSignature.length === 0) return false;
+  if (typeof b.pqSignature !== "string" || b.pqSignature.length === 0) return false;
+  if (b.certificate !== undefined && (!b.certificate || typeof b.certificate !== "object")) {
+    return false;
+  }
+
+  return true;
+}
+
+export function isValidSignedInstallBodyV2(body: unknown): body is SignedInstallBodyV2 {
+  if (!isValidV2Envelope(body)) return false;
+
+  const p = body.payload;
+  return typeof p.themeId === "string" && isValidThemeId(p.themeId);
+}
+
+export function isValidSignedRatingBodyV2(body: unknown): body is SignedRatingBodyV2 {
+  if (!isValidV2Envelope(body)) return false;
+
+  const b = body as unknown as Record<string, unknown>;
+  const p = body.payload;
+  if (!(typeof p.themeId === "string" && isValidThemeId(p.themeId) && isValidRating(p.rating))) {
+    return false;
+  }
+  if (b.turnstileToken !== undefined && typeof b.turnstileToken !== "string") return false;
+  if (b.ratingCertificate !== undefined && typeof b.ratingCertificate !== "string") return false;
+
+  return true;
+}
+
+export function isValidUserRatingsBodyV2(body: unknown): body is UserRatingsBodyV2 {
+  return isValidV2Envelope(body);
 }
