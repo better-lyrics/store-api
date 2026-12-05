@@ -166,7 +166,7 @@ async function rateV2(c: AppContext, themeId: string, body: unknown) {
   }
 
   // The identity is checked before Turnstile, so a CERT_REQUIRED retry does not spend a token.
-  const identity = await verifyIdentityV2Request(c.env, body);
+  const identity = await verifyIdentityV2Request(c.env, body, c.req.raw);
   if (!identity.ok) {
     return c.json<ErrorResponse>({ error: identity.error, message: identity.message }, identity.status);
   }

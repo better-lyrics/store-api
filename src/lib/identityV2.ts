@@ -11,12 +11,16 @@ import { canonicalJson } from "./crypto";
 
 export const REQUEST_CONTEXT = "better-lyrics/v2/request";
 export const CERT_CONTEXT = "better-lyrics/v2/cert";
+/** What v2 payloads name as `aud` for this service. Bodies signed for another service are refused. */
+export const AUDIENCE = "theme-store";
 
 const TIMESTAMP_TOLERANCE_MS = 5 * 60 * 1000;
 const EC_PARAMS = { name: "ECDSA", namedCurve: "P-384" } as const;
 const EC_SIGN_PARAMS = { name: "ECDSA", hash: "SHA-384" } as const;
 const EC_SIGNATURE_BYTES = 96;
-const EC_COORD_CHARS = 64;
+// 48-byte coordinates: exactly 64 base64url characters with no spare bits, so checking the
+// alphabet is enough to make the encoding unique.
+const EC_COORD_PATTERN = /^[A-Za-z0-9_-]{64}$/;
 const PQ_PUBLIC_KEY_BYTES = ml_dsa65.lengths.publicKey ?? 1952;
 const PQ_SIGNATURE_BYTES = ml_dsa65.lengths.signature ?? 3309;
 const KEY_ID_PATTERN = /^[0-9a-f]{64}$/;
@@ -39,18 +43,42 @@ export interface IdentityCertBody {
   pqPublicKey: string;
   boundVia: BoundVia;
   boundAt: number;
+  /** When a P-256 key vouched at the root of this key's chain of bindings; null if none did. */
+  p256BoundAt: number | null;
   issuedAt: number;
   notAfter: number;
   issuer: string;
 }
 
+/** Signed by the issuer with both P-384 and ML-DSA-65, like requests. */
 export interface IdentityCertificate {
   cert: IdentityCertBody;
-  signature: string;
+  ecSignature: string;
+  pqSignature: string;
+}
+
+/** A pinned issuer's two public keys. */
+export interface IssuerPublicKey {
+  pqPublicKey: Uint8Array;
+  ecPublicKey: EcPublicJwk;
+}
+
+/** The method and URL path a request was sent to. */
+export interface Endpoint {
+  method: string;
+  path: string;
+}
+
+export function endpointOf(request: Request): Endpoint {
+  return { method: request.method.toUpperCase(), path: new URL(request.url).pathname };
 }
 
 export interface IdentityV2Payload {
   v: 2;
+  /** The service the request is for: "theme-store" here. */
+  aud: string;
+  /** "<METHOD> <path>", e.g. "POST /api/rate/example-theme". */
+  route: string;
   keyId: string;
   deviceKeyId: string;
   timestamp: number;
@@ -71,6 +99,7 @@ export interface RevocationState {
 
 export type IdentityV2ErrorCode =
   | "INVALID_SIGNED_BODY"
+  | "WRONG_ENDPOINT"
   | "TIMESTAMP_EXPIRED"
   | "NONCE_REPLAY"
   | "INVALID_SIGNATURE"
@@ -79,13 +108,18 @@ export type IdentityV2ErrorCode =
   | "CERT_INVALID"
   | "CERT_MISMATCH"
   | "CERT_EXPIRED"
-  | "CERT_DISTRUSTED";
+  | "CERT_DISTRUSTED"
+  | "REVOCATIONS_UNAVAILABLE";
 
 export const IDENTITY_V2_ERRORS: Record<
   IdentityV2ErrorCode,
-  { status: 400 | 401 | 403 | 409; message: string }
+  { status: 400 | 401 | 403 | 409 | 503; message: string }
 > = {
   INVALID_SIGNED_BODY: { status: 400, message: "Request must include a valid v2 signed body" },
+  WRONG_ENDPOINT: {
+    status: 401,
+    message: "This request was signed for a different service or route",
+  },
   TIMESTAMP_EXPIRED: {
     status: 401,
     message: "Request timestamp is too old or too far in the future",
@@ -104,6 +138,10 @@ export const IDENTITY_V2_ERRORS: Record<
     status: 403,
     message: "The device certificate's P-256 binding is no longer trusted",
   },
+  REVOCATIONS_UNAVAILABLE: {
+    status: 503,
+    message: "Can't check identity revocations right now, try again later",
+  },
 };
 
 const encoder = new TextEncoder();
@@ -117,13 +155,21 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
 function bufferToHex(buffer: ArrayBuffer): string {
   return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function decodedLength(base64: string): number | null {
+/** Decodes only the one canonical encoding: atob also accepts whitespace and nonzero spare bits. */
+function canonicalBase64Bytes(base64: string): Uint8Array | null {
   try {
-    return base64ToBytes(base64).length;
+    const bytes = base64ToBytes(base64);
+    return bytesToBase64(bytes) === base64 ? bytes : null;
   } catch {
     return null;
   }
@@ -140,15 +186,16 @@ function isEcPublicJwk(value: unknown): value is EcPublicJwk {
     jwk.kty === "EC" &&
     jwk.crv === "P-384" &&
     typeof jwk.x === "string" &&
-    jwk.x.length === EC_COORD_CHARS &&
+    EC_COORD_PATTERN.test(jwk.x) &&
     typeof jwk.y === "string" &&
-    jwk.y.length === EC_COORD_CHARS &&
+    EC_COORD_PATTERN.test(jwk.y) &&
     jwk.d === undefined
   );
 }
 
 export function isPqPublicKey(value: unknown): value is string {
-  return typeof value === "string" && decodedLength(value) === PQ_PUBLIC_KEY_BYTES;
+  if (typeof value !== "string") return false;
+  return canonicalBase64Bytes(value)?.length === PQ_PUBLIC_KEY_BYTES;
 }
 
 function normalizeEc(jwk: EcPublicJwk): EcPublicJwk {
@@ -225,15 +272,19 @@ function isCertBody(value: unknown): value is IdentityCertBody {
     isPqPublicKey(c.pqPublicKey) &&
     BOUND_VIA.includes(c.boundVia as BoundVia) &&
     Number.isSafeInteger(c.boundAt) &&
+    (c.p256BoundAt === null || Number.isSafeInteger(c.p256BoundAt)) &&
     Number.isSafeInteger(c.issuedAt) &&
     Number.isSafeInteger(c.notAfter) &&
     typeof c.issuer === "string"
   );
 }
 
-/** The one revocation rule for P-256 bindings: anything bound on or after the distrust date. */
-function distrusted(boundVia: BoundVia, boundAt: number, p256DistrustAt: number | null): boolean {
-  return boundVia === "p256" && p256DistrustAt !== null && boundAt >= p256DistrustAt;
+/**
+ * The one revocation rule for P-256: a key whose chain of bindings starts with a P-256 voucher on
+ * or after the distrust date. Keys vouched for by such a key inherit its p256BoundAt.
+ */
+function distrusted(p256BoundAt: number | null, p256DistrustAt: number | null): boolean {
+  return p256BoundAt !== null && p256DistrustAt !== null && p256BoundAt >= p256DistrustAt;
 }
 
 export type CertProblem = "CERT_INVALID" | "CERT_EXPIRED" | "CERT_DISTRUSTED" | "DEVICE_REVOKED";
@@ -243,50 +294,73 @@ export type CertCheck =
   | { ok: false; problem: CertProblem };
 
 /**
- * Accepts a certificate when the issuer is pinned and its signature verifies, the deviceKeyId
+ * Accepts a certificate when the issuer is pinned and both its signatures verify, the deviceKeyId
  * matches the keys, the P-256 date rule passes, it has not expired and the device is not revoked.
  *
- * `trusted` skips the two expensive checks (issuer signature and deviceKeyId hash) for a
+ * `trusted` skips the expensive checks (issuer signatures and deviceKeyId hash) for a
  * certificate this service already verified and stored. The issuer must still be pinned, so
  * dropping an issuer from IDENTITY_ISSUERS also drops the certificates it signed.
  */
 export async function checkIdentityCertificate(
   value: unknown,
-  issuers: ReadonlyMap<string, Uint8Array>,
+  issuers: ReadonlyMap<string, IssuerPublicKey>,
   now: number,
   revocations: RevocationState,
   trusted = false
 ): Promise<CertCheck> {
   if (!value || typeof value !== "object") return { ok: false, problem: "CERT_INVALID" };
-  const { cert, signature } = value as Record<string, unknown>;
-  if (!isCertBody(cert) || typeof signature !== "string") {
+  const { cert, ecSignature, pqSignature } = value as Record<string, unknown>;
+  if (!isCertBody(cert) || typeof ecSignature !== "string" || typeof pqSignature !== "string") {
     return { ok: false, problem: "CERT_INVALID" };
   }
-  const issuerKey = issuers.get(cert.issuer);
-  if (!issuerKey) return { ok: false, problem: "CERT_INVALID" };
+  const issuer = issuers.get(cert.issuer);
+  if (!issuer) return { ok: false, problem: "CERT_INVALID" };
   if (!trusted) {
-    if (!verifyPq(encoder.encode(canonicalJson(cert)), signature, issuerKey, CERT_CONTEXT)) {
-      return { ok: false, problem: "CERT_INVALID" };
-    }
+    const message = encoder.encode(canonicalJson(cert));
+    const valid =
+      (await verifyEc(message, ecSignature, issuer.ecPublicKey)) &&
+      verifyPq(message, pqSignature, issuer.pqPublicKey, CERT_CONTEXT);
+    if (!valid) return { ok: false, problem: "CERT_INVALID" };
     if ((await deviceKeyIdOf(cert.ecPublicKey, cert.pqPublicKey)) !== cert.deviceKeyId) {
       return { ok: false, problem: "CERT_INVALID" };
     }
   }
-  if (distrusted(cert.boundVia, cert.boundAt, revocations.p256DistrustAt)) {
+  if (distrusted(cert.p256BoundAt, revocations.p256DistrustAt)) {
     return { ok: false, problem: "CERT_DISTRUSTED" };
   }
   if (now > cert.notAfter) return { ok: false, problem: "CERT_EXPIRED" };
   if (revocations.revoked.has(cert.deviceKeyId)) return { ok: false, problem: "DEVICE_REVOKED" };
-  return { ok: true, certificate: { cert, signature } };
+  return { ok: true, certificate: { cert, ecSignature, pqSignature } };
+}
+
+/** Whether two certificates are the same signed bytes, so one already verified covers the other. */
+export function sameCertificate(a: unknown, b: IdentityCertificate): boolean {
+  if (!a || typeof a !== "object") return false;
+  const c = a as Record<string, unknown>;
+  return (
+    c.ecSignature === b.ecSignature &&
+    c.pqSignature === b.pqSignature &&
+    !!c.cert &&
+    typeof c.cert === "object" &&
+    canonicalJson(c.cert) === canonicalJson(b.cert)
+  );
+}
+
+function parseIssuerKeys(value: unknown): IssuerPublicKey | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (!isPqPublicKey(v.pqPublicKey) || !isEcPublicJwk(v.ecPublicKey)) return null;
+  return { pqPublicKey: base64ToBytes(v.pqPublicKey), ecPublicKey: normalizeEc(v.ecPublicKey) };
 }
 
 /**
- * Parses IDENTITY_ISSUERS: a JSON object `{ "<issuer id>": "<base64 ML-DSA-65 public key>" }`.
- * An array of `{ id, publicKey }` (the shape GET /identity/issuers lists) is accepted too.
- * Entries with a malformed key are skipped and logged.
+ * Parses IDENTITY_ISSUERS: a JSON object
+ * `{ "<issuer id>": { "pqPublicKey": "<base64>", "ecPublicKey": { kty, crv, x, y } } }`.
+ * An array of `{ id, pqPublicKey, ecPublicKey }` (the shape GET /identity/issuers lists) is
+ * accepted too. Entries with a malformed key are skipped and logged.
  */
-export function parseIdentityIssuers(raw: unknown): Map<string, Uint8Array> {
-  const issuers = new Map<string, Uint8Array>();
+export function parseIdentityIssuers(raw: unknown): Map<string, IssuerPublicKey> {
+  const issuers = new Map<string, IssuerPublicKey>();
   let value = raw;
   if (typeof value === "string") {
     try {
@@ -299,19 +373,19 @@ export function parseIdentityIssuers(raw: unknown): Map<string, Uint8Array> {
   if (!value || typeof value !== "object") return issuers;
 
   const entries: [unknown, unknown][] = Array.isArray(value)
-    ? value.map((item) =>
-        item && typeof item === "object"
-          ? [(item as Record<string, unknown>).id, (item as Record<string, unknown>).publicKey]
-          : [undefined, undefined]
-      )
+    ? value.map((item) => [
+        item && typeof item === "object" ? (item as Record<string, unknown>).id : undefined,
+        item,
+      ])
     : Object.entries(value);
 
-  for (const [id, publicKey] of entries) {
-    if (typeof id !== "string" || id === "" || !isPqPublicKey(publicKey)) {
+  for (const [id, keys] of entries) {
+    const parsed = parseIssuerKeys(keys);
+    if (typeof id !== "string" || id === "" || !parsed) {
       console.error("Skipping malformed IDENTITY_ISSUERS entry", { id });
       continue;
     }
-    issuers.set(id, base64ToBytes(publicKey));
+    issuers.set(id, parsed);
   }
   return issuers;
 }
@@ -323,8 +397,11 @@ export function isTimestampFreshAt(timestamp: number, now: number): boolean {
 /** What the verifier needs from storage. The Worker wires these to D1 and Unison. */
 export interface IdentityV2Deps {
   now: number;
-  issuers: ReadonlyMap<string, Uint8Array>;
-  getRevocations(): Promise<RevocationState>;
+  /** Where the request was sent; the payload's `route` must name it. */
+  endpoint: Endpoint;
+  issuers: ReadonlyMap<string, IssuerPublicKey>;
+  /** Null when no list recent enough to trust is available. */
+  getRevocations(): Promise<RevocationState | null>;
   /** The last certificate stored for this device, as stored, or null. */
   getCachedCertificate(deviceKeyId: string): Promise<IdentityCertificate | null>;
   /** Stores a verified certificate unless a newer one (by issuedAt) is already cached. */
@@ -344,6 +421,8 @@ function isSignedEnvelope(body: unknown): body is IdentityV2SignedBody {
   const p = b.payload as Record<string, unknown>;
   return (
     p.v === 2 &&
+    typeof p.aud === "string" &&
+    typeof p.route === "string" &&
     isIdentityKeyId(p.keyId) &&
     isIdentityKeyId(p.deviceKeyId) &&
     typeof p.timestamp === "number" &&
@@ -355,10 +434,11 @@ function isSignedEnvelope(body: unknown): body is IdentityV2SignedBody {
 }
 
 /**
- * Verifies a v2 signed request. Order: body shape, timestamp, certificate (from the body, else
- * the cached one), certificate vs payload, P-384, ML-DSA, then the nonce. The nonce is claimed
- * last so a request turned away for a missing certificate can be resent with it, and so only
- * authentic requests use up nonces. A certificate from the body is cached once the request passes.
+ * Verifies a v2 signed request. Order: body shape, audience and route, timestamp, certificate
+ * (from the body, else the cached one), certificate vs payload, P-384, ML-DSA, then the nonce. The
+ * nonce is claimed last so a request turned away for a missing certificate can be resent with it,
+ * and so only authentic requests use up nonces. A certificate from the body is cached once the
+ * request passes; resending the cached certificate skips its signature checks.
  */
 export async function verifyIdentityV2(
   body: unknown,
@@ -366,6 +446,11 @@ export async function verifyIdentityV2(
 ): Promise<IdentityV2Result> {
   if (!isSignedEnvelope(body)) return { ok: false, code: "INVALID_SIGNED_BODY" };
   const { payload, ecSignature, pqSignature } = body;
+
+  const route = `${deps.endpoint.method} ${deps.endpoint.path}`;
+  if (payload.aud !== AUDIENCE || payload.route !== route) {
+    return { ok: false, code: "WRONG_ENDPOINT" };
+  }
 
   if (!isTimestampFreshAt(payload.timestamp, deps.now)) {
     return { ok: false, code: "TIMESTAMP_EXPIRED" };
@@ -377,12 +462,15 @@ export async function verifyIdentityV2(
   }
 
   const revocations = await deps.getRevocations();
-  const fromBody = body.certificate !== undefined;
+  if (!revocations) return { ok: false, code: "REVOCATIONS_UNAVAILABLE" };
+  const cached = await deps.getCachedCertificate(payload.deviceKeyId);
+  // A new certificate from the body is verified and cached; the cached one (or the same one sent
+  // again) was verified when it was stored.
+  const fresh = body.certificate !== undefined && !(cached && sameCertificate(body.certificate, cached));
   let check: CertCheck;
-  if (fromBody) {
+  if (fresh) {
     check = await checkIdentityCertificate(body.certificate, deps.issuers, deps.now, revocations);
   } else {
-    const cached = await deps.getCachedCertificate(payload.deviceKeyId);
     if (!cached) return { ok: false, code: "CERT_REQUIRED" };
     check = await checkIdentityCertificate(cached, deps.issuers, deps.now, revocations, true);
   }
@@ -401,7 +489,7 @@ export async function verifyIdentityV2(
     return { ok: false, code: "NONCE_REPLAY" };
   }
 
-  if (fromBody) await deps.storeCertificate(check.certificate);
+  if (fresh) await deps.storeCertificate(check.certificate);
 
   return { ok: true, keyId: cert.keyId, deviceKeyId: cert.deviceKeyId };
 }

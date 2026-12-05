@@ -133,6 +133,8 @@ function isValidV2Envelope(body: unknown): body is { payload: Record<string, unk
 
   if (
     p.v !== 2 ||
+    typeof p.aud !== "string" ||
+    typeof p.route !== "string" ||
     !isIdentityKeyId(p.keyId) ||
     !isIdentityKeyId(p.deviceKeyId) ||
     typeof p.timestamp !== "number" ||

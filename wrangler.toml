@@ -20,9 +20,12 @@ invocation_logs = true
 persist = true
 
 [vars]
-# Pinned identity v2 certificate issuers, as a JSON object of issuer id to base64 ML-DSA-65
-# public key: '{"unison-1":"<base64>"}'. Fill it from Unison's GET /identity/issuers output.
-# While it is empty, v2 requests are refused with CERT_INVALID (v1 requests still work).
+# Pinned identity v2 certificate issuers. Certificates carry an ML-DSA-65 and a P-384 signature, so
+# each issuer pins both public keys:
+#   '{"unison-1":{"pqPublicKey":"<base64>","ecPublicKey":{"kty":"EC","crv":"P-384","x":"...","y":"..."}}}'
+# Take them from Unison's scripts/identity-issuer-keygen.ts output (or GET /identity/issuers).
+# Commit them here, not in the dashboard: Workers Builds deploys from git and overwrites dashboard
+# vars. While it is empty, v2 requests are refused with CERT_INVALID (v1 requests still work).
 IDENTITY_ISSUERS = "{}"
 # Unison, for the identity v2 revocation list (GET /identity/revocations).
 UNISON_BASE_URL = "https://unison.betterlyrics.org"

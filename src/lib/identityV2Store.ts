@@ -1,9 +1,11 @@
 import type { Env } from "./types";
 import {
   IDENTITY_V2_ERRORS,
+  endpointOf,
   parseIdentityIssuers,
   verifyIdentityV2,
   type IdentityCertificate,
+  type IssuerPublicKey,
   type IdentityV2ErrorCode,
   type RevocationState,
 } from "./identityV2";
@@ -15,16 +17,17 @@ import { ensureV2Identity } from "./publicKeys";
 const DEFAULT_UNISON_BASE_URL = "https://unison.betterlyrics.org";
 const REVOCATIONS_TTL_MS = 10 * 60 * 1000;
 const REVOCATIONS_RETRY_MS = 60 * 1000;
+// Past this age a copy is not used: v2 requests are refused until Unison answers again, so a
+// revoked device can't keep working through a long Unison outage.
+const REVOCATIONS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const REVOCATIONS_FETCH_TIMEOUT_MS = 3000;
 // The timestamp window is ±5 minutes, so a request stays acceptable for up to 10 minutes.
 const NONCE_TTL_MS = 10 * 60 * 1000;
 const NONCE_CLEANUP_CHANCE = 0.01;
 
-const FAIL_OPEN: RevocationState = { revoked: new Set(), p256DistrustAt: null };
+let issuersCache: { raw: unknown; issuers: Map<string, IssuerPublicKey> } | null = null;
 
-let issuersCache: { raw: unknown; issuers: Map<string, Uint8Array> } | null = null;
-
-function getIssuers(env: Env): Map<string, Uint8Array> {
+function getIssuers(env: Env): Map<string, IssuerPublicKey> {
   if (!issuersCache || issuersCache.raw !== env.IDENTITY_ISSUERS) {
     issuersCache = {
       raw: env.IDENTITY_ISSUERS,
@@ -119,11 +122,23 @@ async function fetchRevocations(env: Env): Promise<RevocationState | null> {
   }
 }
 
+/** A copy still young enough to use when Unison can't be reached, or null. */
+function usableCopy(now: number): RevocationState | null {
+  if (!revocationMemory) return null;
+  const ageMs = now - revocationMemory.fetchedAt;
+  if (ageMs >= REVOCATIONS_MAX_AGE_MS) {
+    console.error("Identity revocation list is too old to use, refusing v2 requests", { ageMs });
+    return null;
+  }
+  return revocationMemory.state;
+}
+
 /**
  * The revocation list, at most 10 minutes old when Unison is reachable. Order: this isolate's
- * copy, the copy in D1, Unison, then any older copy. With no copy at all it fails open and logs.
+ * copy, the copy in D1, Unison, then an older copy up to 24 hours old. Null (the request is
+ * refused) when there is no copy that recent.
  */
-async function getRevocations(env: Env, now: number): Promise<RevocationState> {
+async function getRevocations(env: Env, now: number): Promise<RevocationState | null> {
   if (revocationMemory && now - revocationMemory.fetchedAt < REVOCATIONS_TTL_MS) {
     return revocationMemory.state;
   }
@@ -137,7 +152,7 @@ async function getRevocations(env: Env, now: number): Promise<RevocationState> {
   }
 
   // Logged only when a fetch was tried, so at most once a minute per isolate.
-  if (now < revocationRetryAfter) return revocationMemory?.state ?? FAIL_OPEN;
+  if (now < revocationRetryAfter) return usableCopy(now);
 
   const fetched = await fetchRevocations(env);
   if (fetched) {
@@ -147,14 +162,15 @@ async function getRevocations(env: Env, now: number): Promise<RevocationState> {
   }
   revocationRetryAfter = now + REVOCATIONS_RETRY_MS;
 
-  if (revocationMemory) {
+  const copy = usableCopy(now);
+  if (copy) {
     console.warn("Using a stale identity revocation list", {
-      ageMs: now - revocationMemory.fetchedAt,
+      ageMs: now - (revocationMemory?.fetchedAt ?? now),
     });
-    return revocationMemory.state;
+  } else if (!revocationMemory) {
+    console.error("No identity revocation list available, refusing v2 requests");
   }
-  console.error("No identity revocation list available, failing open on revocation");
-  return FAIL_OPEN;
+  return copy;
 }
 
 async function getCachedCertificate(
@@ -225,16 +241,24 @@ export type IdentityV2Outcome =
   | { ok: true; keyId: string }
   | {
       ok: false;
-      status: 400 | 401 | 403 | 409;
+      status: 400 | 401 | 403 | 409 | 503;
       error: IdentityV2ErrorCode;
       message: string;
     };
 
-/** Verifies a body that claims v2. The caller has already checked the route's own fields. */
-export async function verifyIdentityV2Request(env: Env, body: unknown): Promise<IdentityV2Outcome> {
+/**
+ * Verifies a body that claims v2, sent to `request`. The caller has already checked the route's own
+ * fields.
+ */
+export async function verifyIdentityV2Request(
+  env: Env,
+  body: unknown,
+  request: Request
+): Promise<IdentityV2Outcome> {
   const now = Date.now();
   const result = await verifyIdentityV2(body, {
     now,
+    endpoint: endpointOf(request),
     issuers: getIssuers(env),
     getRevocations: () => getRevocations(env, now),
     getCachedCertificate: (deviceKeyId) => getCachedCertificate(env.DB, deviceKeyId),

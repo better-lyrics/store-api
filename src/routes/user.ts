@@ -96,7 +96,7 @@ async function userRatingsV2(c: AppContext, body: unknown) {
     );
   }
 
-  const identity = await verifyIdentityV2Request(c.env, body);
+  const identity = await verifyIdentityV2Request(c.env, body, c.req.raw);
   if (!identity.ok) {
     return c.json<ErrorResponse>({ error: identity.error, message: identity.message }, identity.status);
   }
