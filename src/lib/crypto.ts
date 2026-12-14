@@ -73,7 +73,7 @@ function bufferToHex(buffer: ArrayBuffer): string {
     .join("");
 }
 
-export function canonicalJson(obj: unknown): string {
+function canonicalJson(obj: unknown): string {
   if (obj === null || typeof obj !== "object") {
     return JSON.stringify(obj);
   }

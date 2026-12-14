@@ -76,9 +76,8 @@ export function generateDisplayName(keyId: string): string {
   return `${ADJECTIVES[adjIndex]}${NOUNS[nounIndex]}${ACTIONS[actionIndex]}`;
 }
 
-// A public_keys row for an identity first seen through identity v2. Its key is checked through
-// device certificates, so there is no P-256 key to store. This value never verifies a v1
-// signature, and a v1 request with the matching P-256 key can claim the row (claimV2Identity).
+// A JWT subject can arrive before its P-256 key. Keep the existing placeholder so a
+// later verified P-256 request can claim the same row without changing ratings or installs.
 export const V2_ONLY_PUBLIC_KEY = '{"v2Only":true}';
 
 export function isV2OnlyRecord(record: PublicKeyRecord): boolean {

@@ -6,7 +6,6 @@ import type {
   ErrorResponse,
   RatingStats,
   RatingResponseWithCertificate,
-  RatingResponseWithRatingCertificate,
 } from "../lib/types";
 import { verifySignature, isTimestampFresh, verifyKeyId } from "../lib/crypto";
 import {
@@ -20,10 +19,7 @@ import {
   isValidThemeId,
   isValidRating,
   isValidSignedRatingBody,
-  isValidSignedRatingBodyV2,
 } from "../lib/validation";
-import { claimsIdentityV2 } from "../lib/identityV2";
-import { verifyIdentityV2Request } from "../lib/identityV2Store";
 import { issueCertificate, verifyCertificate } from "../lib/certificate";
 import { verifyTurnstileToken } from "../lib/turnstile";
 import { checkLimit, incrementLimit } from "../lib/rateLimits";
@@ -75,10 +71,6 @@ ratings.post("/:themeId", async (c) => {
       return c.json({ ...stats, certificate: await issueCertificate(keyId, c.env.CERTIFICATE_SIGNING_KEY) });
     }
     return c.json(stats);
-  }
-
-  if (claimsIdentityV2(body)) {
-    return rateV2(c, themeId, body);
   }
 
   if (!isValidSignedRatingBody(body)) {
@@ -169,51 +161,9 @@ ratings.get("/:themeId", async (c) => {
   return c.json<RatingStats>(await getRatingStats(c.env.DB, themeId));
 });
 
-/** Identity v2 body (payload.v === 2). Never falls back to the v1 checks. */
-async function rateV2(c: AppContext, themeId: string, body: unknown) {
-  if (!isValidSignedRatingBodyV2(body)) {
-    return c.json<ErrorResponse>(
-      { error: "INVALID_REQUEST", message: "Request must include valid payload and signatures" },
-      400
-    );
-  }
-
-  const { payload, turnstileToken, ratingCertificate } = body;
-
-  if (payload.themeId !== themeId) {
-    return c.json<ErrorResponse>(
-      { error: "THEME_MISMATCH", message: "Payload themeId must match URL parameter" },
-      400
-    );
-  }
-
-  // The identity is checked before Turnstile, so a CERT_REQUIRED retry does not spend a token.
-  const identity = await verifyIdentityV2Request(c.env, body, c.req.raw);
-  if (!identity.ok) {
-    return c.json<ErrorResponse>({ error: identity.error, message: identity.message }, identity.status);
-  }
-
-  const ip = c.req.header("CF-Connecting-IP") || "unknown";
-  const gate = await checkRatingGate(c, identity.keyId, ratingCertificate, turnstileToken, ip);
-  if (gate instanceof Response) return gate;
-
-  const stats = await saveRating(c, themeId, identity.keyId, payload.rating, ip);
-  if (stats instanceof Response) return stats;
-
-  if (gate.isNewlyCertified) {
-    const newCertificate = await issueCertificate(identity.keyId, c.env.CERTIFICATE_SIGNING_KEY);
-    return c.json<RatingResponseWithRatingCertificate>({
-      ...stats,
-      ratingCertificate: newCertificate,
-    });
-  }
-
-  return c.json<RatingStats>(stats);
-}
-
 /**
  * New raters prove they passed Turnstile once, then carry the HMAC rating certificate from
- * certificate.ts. Not to be confused with the identity v2 device certificate.
+ * certificate.ts.
  */
 async function checkRatingGate(
   c: AppContext,

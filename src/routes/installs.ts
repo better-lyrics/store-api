@@ -11,10 +11,7 @@ import {
 import {
   isValidThemeId,
   isValidSignedInstallBody,
-  isValidSignedInstallBodyV2,
 } from "../lib/validation";
-import { claimsIdentityV2 } from "../lib/identityV2";
-import { verifyIdentityV2Request } from "../lib/identityV2Store";
 import { hasInstallMarker, recordInstall, getInstallCount } from "../lib/installs";
 
 const installs = new Hono<{ Bindings: Env }>();
@@ -47,10 +44,6 @@ installs.post("/:themeId", async (c) => {
       return c.json({ error: "THEME_MISMATCH", message: "Invalid theme" }, 400);
     }
     return countInstall(c, keyId, themeId);
-  }
-
-  if (claimsIdentityV2(body)) {
-    return installV2(c, themeId, body);
   }
 
   if (!isValidSignedInstallBody(body)) {
@@ -108,30 +101,6 @@ installs.post("/:themeId", async (c) => {
 
   return countInstall(c, payload.keyId, themeId);
 });
-
-/** Identity v2 body (payload.v === 2). Never falls back to the v1 checks. */
-async function installV2(c: AppContext, themeId: string, body: unknown) {
-  if (!isValidSignedInstallBodyV2(body)) {
-    return c.json<ErrorResponse>(
-      { error: "INVALID_REQUEST", message: "Request must include valid payload and signatures" },
-      400
-    );
-  }
-
-  if (body.payload.themeId !== themeId) {
-    return c.json<ErrorResponse>(
-      { error: "THEME_MISMATCH", message: "Payload themeId must match URL parameter" },
-      400
-    );
-  }
-
-  const identity = await verifyIdentityV2Request(c.env, body, c.req.raw);
-  if (!identity.ok) {
-    return c.json<ErrorResponse>({ error: identity.error, message: identity.message }, identity.status);
-  }
-
-  return countInstall(c, identity.keyId, themeId);
-}
 
 async function countInstall(c: AppContext, keyId: string, themeId: string) {
   const alreadyInstalled = await hasInstallMarker(c.env.DB, keyId, themeId);

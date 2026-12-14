@@ -1,12 +1,10 @@
 import { storeIdentity } from "../lib/storeToken";
 import { Hono } from "hono";
-import type { AppContext, Env, ErrorResponse, UserRatingsResponse } from "../lib/types";
+import type { Env, ErrorResponse, UserRatingsResponse } from "../lib/types";
 import { verifySignature, isTimestampFresh } from "../lib/crypto";
 import { getPublicKey, isV2OnlyRecord } from "../lib/publicKeys";
 import { getUserRatings } from "../lib/ratings";
-import { isValidUserRatingsBody, isValidUserRatingsBodyV2 } from "../lib/validation";
-import { claimsIdentityV2 } from "../lib/identityV2";
-import { verifyIdentityV2Request } from "../lib/identityV2Store";
+import { isValidUserRatingsBody } from "../lib/validation";
 import { checkLimit, incrementLimit } from "../lib/rateLimits";
 
 const user = new Hono<{ Bindings: Env }>();
@@ -35,10 +33,6 @@ user.post("/ratings", async (c) => {
     }
     await incrementLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_TTL);
     return c.json<UserRatingsResponse>(await getUserRatings(c.env.DB, keyId));
-  }
-
-  if (claimsIdentityV2(body)) {
-    return userRatingsV2(c, body);
   }
 
   if (!isValidUserRatingsBody(body)) {
@@ -87,35 +81,5 @@ user.post("/ratings", async (c) => {
 
   return c.json<UserRatingsResponse>(await getUserRatings(c.env.DB, payload.keyId));
 });
-
-/** Identity v2 body (payload.v === 2). Never falls back to the v1 checks. */
-async function userRatingsV2(c: AppContext, body: unknown) {
-  if (!isValidUserRatingsBodyV2(body)) {
-    return c.json<ErrorResponse>(
-      { error: "INVALID_REQUEST", message: "Request must include valid payload and signatures" },
-      400
-    );
-  }
-
-  // Checked before the signatures, which are the expensive part.
-  const ip = c.req.header("CF-Connecting-IP") || "unknown";
-  const limitCheck = await checkLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_MAX);
-
-  if (!limitCheck.allowed) {
-    return c.json<ErrorResponse>(
-      { error: "RATE_LIMITED", message: "Too many requests, please try again later" },
-      429
-    );
-  }
-
-  const identity = await verifyIdentityV2Request(c.env, body, c.req.raw);
-  if (!identity.ok) {
-    return c.json<ErrorResponse>({ error: identity.error, message: identity.message }, identity.status);
-  }
-
-  await incrementLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_TTL);
-
-  return c.json<UserRatingsResponse>(await getUserRatings(c.env.DB, identity.keyId));
-}
 
 export default user;

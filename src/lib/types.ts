@@ -1,5 +1,4 @@
 import type { Context } from "hono";
-import type { IdentityV2Payload, IdentityV2SignedBody } from "./identityV2";
 
 export interface Env {
   STORE_JWT_PUBLIC_KEY?: string;
@@ -12,9 +11,6 @@ export interface Env {
   TURNSTILE_SITE_KEY: string;
   TURNSTILE_SECRET_KEY: string;
   CERTIFICATE_SIGNING_KEY: string;
-  /** JSON object of identity v2 issuer id to base64 ML-DSA-65 public key. */
-  IDENTITY_ISSUERS?: string;
-  UNISON_BASE_URL?: string;
 }
 
 export type AppContext = Context<{ Bindings: Env }>;
@@ -71,32 +67,6 @@ export interface SignedInstallBody {
   signature: string;
   publicKey?: JsonWebKey;
 }
-
-export interface SignedInstallPayloadV2 extends IdentityV2Payload {
-  themeId: string;
-}
-
-export type SignedInstallBodyV2 = IdentityV2SignedBody<SignedInstallPayloadV2>;
-
-export interface SignedRatingPayloadV2 extends IdentityV2Payload {
-  themeId: string;
-  rating: number;
-}
-
-/**
- * `certificate` is the identity v2 device certificate here, so the HMAC rating certificate that
- * v1 bodies send as `certificate` travels as `ratingCertificate` in v2 bodies.
- */
-export interface SignedRatingBodyV2 extends IdentityV2SignedBody<SignedRatingPayloadV2> {
-  turnstileToken?: string;
-  ratingCertificate?: string;
-}
-
-export interface RatingResponseWithRatingCertificate extends RatingStats {
-  ratingCertificate?: string;
-}
-
-export type UserRatingsBodyV2 = IdentityV2SignedBody;
 
 export interface PublicKeyRecord {
   key_id: string;
