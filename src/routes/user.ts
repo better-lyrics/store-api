@@ -1,3 +1,4 @@
+import { storeIdentity } from "../lib/storeToken";
 import { Hono } from "hono";
 import type { AppContext, Env, ErrorResponse, UserRatingsResponse } from "../lib/types";
 import { verifySignature, isTimestampFresh } from "../lib/crypto";
@@ -23,6 +24,17 @@ user.post("/ratings", async (c) => {
       { error: "INVALID_JSON", message: "Request body must be valid JSON" },
       400
     );
+  }
+
+  if (c.req.header("Authorization") !== undefined) {
+    const keyId = await storeIdentity(c);
+    if (keyId instanceof Response) return keyId;
+    const ip = c.req.header("CF-Connecting-IP") || "unknown";
+    if (!(await checkLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_MAX)).allowed) {
+      return c.json({ error: "RATE_LIMITED", message: "Too many requests, please try again later" }, 429);
+    }
+    await incrementLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_TTL);
+    return c.json<UserRatingsResponse>(await getUserRatings(c.env.DB, keyId));
   }
 
   if (claimsIdentityV2(body)) {

@@ -1,3 +1,4 @@
+import { storeIdentity } from "../lib/storeToken";
 import { Hono } from "hono";
 import type {
   AppContext,
@@ -17,6 +18,7 @@ import {
 import { upsertRating, hasRating, getRatingStats } from "../lib/ratings";
 import {
   isValidThemeId,
+  isValidRating,
   isValidSignedRatingBody,
   isValidSignedRatingBodyV2,
 } from "../lib/validation";
@@ -53,6 +55,26 @@ ratings.post("/:themeId", async (c) => {
       { error: "INVALID_JSON", message: "Request body must be valid JSON" },
       400
     );
+  }
+
+  if (c.req.header("Authorization") !== undefined) {
+    const keyId = await storeIdentity(c);
+    if (keyId instanceof Response) return keyId;
+    const { rating, certificate, turnstileToken, themeId: id } = (body ?? {}) as Record<string, unknown>;
+    if (id !== themeId || !isValidRating(rating) ||
+        (certificate !== undefined && typeof certificate !== "string") ||
+        (turnstileToken !== undefined && typeof turnstileToken !== "string")) {
+      return c.json({ error: "INVALID_REQUEST", message: "Invalid rating" }, 400);
+    }
+    const ip = c.req.header("CF-Connecting-IP") || "unknown";
+    const gate = await checkRatingGate(c, keyId, certificate, turnstileToken, ip);
+    if (gate instanceof Response) return gate;
+    const stats = await saveRating(c, themeId, keyId, rating, ip);
+    if (stats instanceof Response) return stats;
+    if (gate.isNewlyCertified) {
+      return c.json({ ...stats, certificate: await issueCertificate(keyId, c.env.CERTIFICATE_SIGNING_KEY) });
+    }
+    return c.json(stats);
   }
 
   if (claimsIdentityV2(body)) {

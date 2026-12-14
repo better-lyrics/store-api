@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import type { IdentityV2Payload, IdentityV2SignedBody } from "./identityV2";
 
 export interface Env {
+  STORE_JWT_PUBLIC_KEY?: string;
   KV: KVNamespace;
   DB: D1Database;
   GITHUB_APP_ID: string;

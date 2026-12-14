@@ -26,6 +26,6 @@ export const corsMiddleware = cors({
     return null;
   },
   allowMethods: ["GET", "POST", "OPTIONS"],
-  allowHeaders: ["Content-Type"],
+  allowHeaders: ["Content-Type", "Authorization"],
   maxAge: 86400, // 24 hours
 });

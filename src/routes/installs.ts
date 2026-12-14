@@ -1,3 +1,4 @@
+import { storeIdentity } from "../lib/storeToken";
 import { Hono } from "hono";
 import type { Env, InstallResponse, ErrorResponse, AppContext } from "../lib/types";
 import { verifySignature, isTimestampFresh, verifyKeyId } from "../lib/crypto";
@@ -37,6 +38,15 @@ installs.post("/:themeId", async (c) => {
       { error: "INVALID_JSON", message: "Request body must be valid JSON" },
       400
     );
+  }
+
+  if (c.req.header("Authorization") !== undefined) {
+    const keyId = await storeIdentity(c);
+    if (keyId instanceof Response) return keyId;
+    if (!body || typeof body !== "object" || !("themeId" in body) || body.themeId !== themeId) {
+      return c.json({ error: "THEME_MISMATCH", message: "Invalid theme" }, 400);
+    }
+    return countInstall(c, keyId, themeId);
   }
 
   if (claimsIdentityV2(body)) {
