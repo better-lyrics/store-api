@@ -52,6 +52,7 @@ function isValidPayload(payload: unknown): payload is SignedRatingPayload {
   if (!payload || typeof payload !== "object") return false;
 
   const p = payload as Record<string, unknown>;
+  if (p.v === 2) return false;
   return (
     typeof p.themeId === "string" &&
     isValidThemeId(p.themeId) &&
@@ -80,6 +81,7 @@ function isValidInstallPayload(payload: unknown): payload is SignedInstallPayloa
   if (!payload || typeof payload !== "object") return false;
 
   const p = payload as Record<string, unknown>;
+  if (p.v === 2) return false;
   return (
     typeof p.themeId === "string" &&
     isValidThemeId(p.themeId) &&
@@ -110,6 +112,7 @@ export function isValidUserRatingsBody(body: unknown): body is UserRatingsBody {
   const payload = b.payload;
   if (!payload || typeof payload !== "object") return false;
   const p = payload as Record<string, unknown>;
+  if (p.v === 2) return false;
 
   return (
     isValidKeyId(p.keyId) &&

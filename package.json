@@ -11,7 +11,8 @@
     "db:init:local": "wrangler d1 execute themes-db --local --file=./schema.sql"
   },
   "dependencies": {
-    "hono": "^4.6.0"
+    "hono": "^4.6.0",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241106.0",

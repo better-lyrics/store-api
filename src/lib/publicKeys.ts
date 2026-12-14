@@ -75,3 +75,33 @@ export function generateDisplayName(keyId: string): string {
 
   return `${ADJECTIVES[adjIndex]}${NOUNS[nounIndex]}${ACTIONS[actionIndex]}`;
 }
+
+// A JWT subject can arrive before its P-256 key. Keep the existing placeholder so a
+// later verified P-256 request can claim the same row without changing ratings or installs.
+export const V2_ONLY_PUBLIC_KEY = '{"v2Only":true}';
+
+export function isV2OnlyRecord(record: PublicKeyRecord): boolean {
+  return record.public_key === V2_ONLY_PUBLIC_KEY;
+}
+
+export function ensureV2Identity(db: D1Database, keyId: string): D1PreparedStatement {
+  const normalizedKeyId = keyId.toLowerCase();
+  return db
+    .prepare(
+      "INSERT OR IGNORE INTO public_keys (key_id, public_key, display_name) VALUES (?, ?, ?)"
+    )
+    .bind(normalizedKeyId, V2_ONLY_PUBLIC_KEY, generateDisplayName(normalizedKeyId));
+}
+
+export async function claimV2Identity(
+  db: D1Database,
+  record: PublicKeyRecord,
+  publicKeyJwk: JsonWebKey
+): Promise<PublicKeyRecord> {
+  const publicKeyJson = JSON.stringify(publicKeyJwk);
+  await db
+    .prepare("UPDATE public_keys SET public_key = ? WHERE key_id = ? AND public_key = ?")
+    .bind(publicKeyJson, record.key_id, V2_ONLY_PUBLIC_KEY)
+    .run();
+  return { ...record, public_key: publicKeyJson };
+}
