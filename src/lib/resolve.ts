@@ -60,6 +60,21 @@ export function versionCompare(a: string, b: string): number {
   return 0;
 }
 
+// Match the registry's extensionVersionCompare. Only extension requirements
+// use canary ordering. Theme versions always compare all parts numerically.
+function meetsMinimum(ext: string, minimum: string): boolean {
+  const [major, minor, patch = 0, canary = 0] = ext.split(".").map(Number);
+  const [minMajor, minMinor, minPatch = 0, minCanary = 0] = minimum
+    .split("-")[0].split(".").map(Number);
+  if (major !== minMajor) return major > minMajor;
+  if (minor !== minMinor) return minor > minMinor;
+  if (patch !== minPatch) return patch > minPatch;
+
+  // 3.2.0.0 was the first native layout build, preceding 3.2.0.1.
+  if (major === 3 && minor === 2 && patch === 0) return canary >= minCanary;
+  return canary === 0 || (minCanary !== 0 && canary >= minCanary);
+}
+
 // From a lockfile entry, pick the build with the highest version whose
 // minVersion floor is cleared by ext. A build with no minVersion has no floor
 // and always qualifies. Legacy entries (no builds[]) synthesize a single
@@ -84,7 +99,7 @@ export function resolveBuild(
   let winner: LockfileBuild | null = null;
 
   for (const build of builds) {
-    if (build.minVersion && versionCompare(ext, build.minVersion) < 0) {
+    if (build.minVersion && !meetsMinimum(ext, build.minVersion)) {
       continue;
     }
     if (winner === null || versionCompare(build.version, winner.version) > 0) {

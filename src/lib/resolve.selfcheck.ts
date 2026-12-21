@@ -101,4 +101,19 @@ const allFloored: LockfileEntry = {
 };
 assert.equal(resolveBuild(allFloored, "2.3.2"), null);
 
+const native = {
+  ...multiBuild,
+  builds: [
+    { version: "2.0.0.1", minVersion: "3.2.0.2", path: "latest", integrity: "a" },
+    { version: "2.0.0", minVersion: "3.2.0", path: "native", integrity: "b" },
+    { version: "1.0.0", minVersion: "3.0.2.2", path: "legacy", integrity: "c" },
+  ],
+};
+assert.equal(resolveBuild(native, "3.0.2.1"), null);
+assert.equal(resolveBuild(native, "3.0.2")?.path, "legacy");
+assert.equal(resolveBuild(native, "3.2.0.0")?.path, "native");
+assert.equal(resolveBuild(native, "3.2.0.1")?.path, "native");
+assert.equal(resolveBuild(native, "3.2.0.2")?.path, "latest");
+assert.equal(resolveBuild(multiBuild, "2.3.0.1")?.version, "2.0.0");
+
 console.log("resolve self-check passed");
