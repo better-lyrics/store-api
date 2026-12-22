@@ -12,7 +12,7 @@ export const LOCKFILE_CACHE_TTL_SECONDS = 300;
 
 export interface LockfileBuild {
   version: string;
-  // 4-part minimum extension version (e.g. "2.2.0.0"). Absent on legacy builds.
+  // Minimum extension version, optionally including a canary number. Absent on legacy builds.
   minVersion?: string;
   // "themes/<id>" for latest, "themes/<id>/v/<version>" for a snapshot.
   path: string;
@@ -60,8 +60,6 @@ export function versionCompare(a: string, b: string): number {
   return 0;
 }
 
-// Match the registry's extensionVersionCompare. Only extension requirements
-// use canary ordering. Theme versions always compare all parts numerically.
 function meetsMinimum(ext: string, minimum: string): boolean {
   const [major, minor, patch = 0, canary = 0] = ext.split(".").map(Number);
   const [minMajor, minMinor, minPatch = 0, minCanary = 0] = minimum
@@ -70,9 +68,8 @@ function meetsMinimum(ext: string, minimum: string): boolean {
   if (minor !== minMinor) return minor > minMinor;
   if (patch !== minPatch) return patch > minPatch;
 
-  // 3.2.0.0 was the first native layout build, preceding 3.2.0.1.
-  if (major === 3 && minor === 2 && patch === 0) return canary >= minCanary;
-  return canary === 0 || (minCanary !== 0 && canary >= minCanary);
+  // A three-part minimum admits every canary. Stable meets every minimum for its release.
+  return canary === 0 || canary >= minCanary;
 }
 
 // From a lockfile entry, pick the build with the highest version whose
