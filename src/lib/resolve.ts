@@ -12,7 +12,7 @@ export const LOCKFILE_CACHE_TTL_SECONDS = 300;
 
 export interface LockfileBuild {
   version: string;
-  // 4-part minimum extension version (e.g. "2.2.0.0"). Absent on legacy builds.
+  // Minimum extension version, optionally including a canary number. Absent on legacy builds.
   minVersion?: string;
   // "themes/<id>" for latest, "themes/<id>/v/<version>" for a snapshot.
   path: string;
@@ -60,6 +60,18 @@ export function versionCompare(a: string, b: string): number {
   return 0;
 }
 
+function meetsMinimum(ext: string, minimum: string): boolean {
+  const [major, minor, patch = 0, canary = 0] = ext.split(".").map(Number);
+  const [minMajor, minMinor, minPatch = 0, minCanary = 0] = minimum
+    .split("-")[0].split(".").map(Number);
+  if (major !== minMajor) return major > minMajor;
+  if (minor !== minMinor) return minor > minMinor;
+  if (patch !== minPatch) return patch > minPatch;
+
+  // A three-part minimum admits every canary. Stable meets every minimum for its release.
+  return canary === 0 || canary >= minCanary;
+}
+
 // From a lockfile entry, pick the build with the highest version whose
 // minVersion floor is cleared by ext. A build with no minVersion has no floor
 // and always qualifies. Legacy entries (no builds[]) synthesize a single
@@ -84,7 +96,7 @@ export function resolveBuild(
   let winner: LockfileBuild | null = null;
 
   for (const build of builds) {
-    if (build.minVersion && versionCompare(ext, build.minVersion) < 0) {
+    if (build.minVersion && !meetsMinimum(ext, build.minVersion)) {
       continue;
     }
     if (winner === null || versionCompare(build.version, winner.version) > 0) {
