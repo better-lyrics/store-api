@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 
 export interface Env {
+  STORE_JWT_PUBLIC_KEY?: string;
   KV: KVNamespace;
   DB: D1Database;
   GITHUB_APP_ID: string;

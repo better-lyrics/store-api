@@ -1,7 +1,8 @@
+import { storeIdentity } from "../lib/storeToken";
 import { Hono } from "hono";
 import type { Env, ErrorResponse, UserRatingsResponse } from "../lib/types";
 import { verifySignature, isTimestampFresh } from "../lib/crypto";
-import { getPublicKey } from "../lib/publicKeys";
+import { getPublicKey, isV2OnlyRecord } from "../lib/publicKeys";
 import { getUserRatings } from "../lib/ratings";
 import { isValidUserRatingsBody } from "../lib/validation";
 import { checkLimit, incrementLimit } from "../lib/rateLimits";
@@ -21,6 +22,17 @@ user.post("/ratings", async (c) => {
       { error: "INVALID_JSON", message: "Request body must be valid JSON" },
       400
     );
+  }
+
+  if (c.req.header("Authorization") !== undefined) {
+    const keyId = await storeIdentity(c);
+    if (keyId instanceof Response) return keyId;
+    const ip = c.req.header("CF-Connecting-IP") || "unknown";
+    if (!(await checkLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_MAX)).allowed) {
+      return c.json({ error: "RATE_LIMITED", message: "Too many requests, please try again later" }, 429);
+    }
+    await incrementLimit(c.env.DB, RATE_LIMIT_SCOPE, ip, RATE_LIMIT_TTL);
+    return c.json<UserRatingsResponse>(await getUserRatings(c.env.DB, keyId));
   }
 
   if (!isValidUserRatingsBody(body)) {
@@ -50,7 +62,7 @@ user.post("/ratings", async (c) => {
   }
 
   const keyRecord = await getPublicKey(c.env.DB, payload.keyId);
-  if (!keyRecord) {
+  if (!keyRecord || isV2OnlyRecord(keyRecord)) {
     return c.json<ErrorResponse>(
       { error: "KEY_NOT_FOUND", message: "No identity found for this key ID" },
       404

@@ -1,8 +1,17 @@
+import { storeIdentity } from "../lib/storeToken";
 import { Hono } from "hono";
-import type { Env, InstallResponse, ErrorResponse } from "../lib/types";
+import type { Env, InstallResponse, ErrorResponse, AppContext } from "../lib/types";
 import { verifySignature, isTimestampFresh, verifyKeyId } from "../lib/crypto";
-import { getPublicKey, registerPublicKey } from "../lib/publicKeys";
-import { isValidThemeId, isValidSignedInstallBody } from "../lib/validation";
+import {
+  getPublicKey,
+  registerPublicKey,
+  isV2OnlyRecord,
+  claimV2Identity,
+} from "../lib/publicKeys";
+import {
+  isValidThemeId,
+  isValidSignedInstallBody,
+} from "../lib/validation";
 import { hasInstallMarker, recordInstall, getInstallCount } from "../lib/installs";
 
 const installs = new Hono<{ Bindings: Env }>();
@@ -26,6 +35,15 @@ installs.post("/:themeId", async (c) => {
       { error: "INVALID_JSON", message: "Request body must be valid JSON" },
       400
     );
+  }
+
+  if (c.req.header("Authorization") !== undefined) {
+    const keyId = await storeIdentity(c);
+    if (keyId instanceof Response) return keyId;
+    if (!body || typeof body !== "object" || !("themeId" in body) || body.themeId !== themeId) {
+      return c.json({ error: "THEME_MISMATCH", message: "Invalid theme" }, 400);
+    }
+    return countInstall(c, keyId, themeId);
   }
 
   if (!isValidSignedInstallBody(body)) {
@@ -53,7 +71,7 @@ installs.post("/:themeId", async (c) => {
 
   let keyRecord = await getPublicKey(c.env.DB, payload.keyId);
 
-  if (!keyRecord) {
+  if (!keyRecord || isV2OnlyRecord(keyRecord)) {
     if (!publicKey) {
       return c.json<ErrorResponse>(
         { error: "PUBLIC_KEY_REQUIRED", message: "Public key is required for first-time registration" },
@@ -68,7 +86,9 @@ installs.post("/:themeId", async (c) => {
       );
     }
 
-    keyRecord = await registerPublicKey(c.env.DB, payload.keyId, publicKey);
+    keyRecord = keyRecord
+      ? await claimV2Identity(c.env.DB, keyRecord, publicKey)
+      : await registerPublicKey(c.env.DB, payload.keyId, publicKey);
   }
 
   const storedKey = JSON.parse(keyRecord.public_key) as JsonWebKey;
@@ -79,14 +99,18 @@ installs.post("/:themeId", async (c) => {
     );
   }
 
-  const alreadyInstalled = await hasInstallMarker(c.env.DB, payload.keyId, themeId);
+  return countInstall(c, payload.keyId, themeId);
+});
+
+async function countInstall(c: AppContext, keyId: string, themeId: string) {
+  const alreadyInstalled = await hasInstallMarker(c.env.DB, keyId, themeId);
   if (alreadyInstalled) {
     const currentCount = await getInstallCount(c.env.DB, themeId);
     return c.json<InstallResponse>({ count: currentCount, alreadyCounted: true });
   }
 
-  const newCount = await recordInstall(c.env.DB, payload.keyId, themeId);
+  const newCount = await recordInstall(c.env.DB, keyId, themeId);
   return c.json<InstallResponse>({ count: newCount });
-});
+}
 
 export default installs;
